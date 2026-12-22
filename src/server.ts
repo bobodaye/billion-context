@@ -102,7 +102,7 @@ import { getStore, setGlobalSessionCommitListener } from "./persist.js";
 import { log as loggerLog, configureLogger, getLogPath, closeLogger, isStreamWriteError, isBenignSocketRaceError, enterSessionContext, muteStderrLeg, onFileLegLive, shouldMuteStderrLegAfterFileLive, logTimestamp } from "./logger.js";
 import { kernelWarnSink } from "./kernel-warn-channel.js";
 import { configureLogRetention } from "./log-retention.js";
-import { configFile, defaultLogFile, sessionsDir, stateDir } from "./paths.js";
+import { configFile, dataChannel, dataDir, defaultLogFile, sessionsDir, sessionsDirRelocated, stateDir } from "./paths.js";
 import { atomicWriteInstanceFile, clearProxyInstanceFile, classifySameLanePeer, entryShape, findPresentUnverifiedSameLaneTwin, findSameLanePredecessor, findVerifiedSameLaneTwin, isPidAlive, listInstances, markPortReleased, probePid, readProxyInstanceFile, registerInstanceAndWarn, resolveOwnFingerprint, sameInstanceShape, SPAWN_FINGERPRINT_ENV, unregisterInstance, warnOnNewPeers, writeSpawnPortLog, type InstanceShape, type PidProbe, type ProxyInstanceFile, type RegistryEntry, type SameLanePeer } from "./instance.js";
 import { createServedMarkerWriter, peerStillContests, processStartMs, reapStaleWriterMarkers, writerMarkerDir, type ServedMarkerWriter } from "./served-markers.js";
 import { recordSplitBrainContest, registerSplitBrainEvidenceCheck } from "./storage/runtime-status.js";
@@ -1517,6 +1517,22 @@ export async function startServer(opts: ProxyOptions): Promise<http.Server> {
                 + (opts.mitm.enabled ? ` — MITM proxy on (whitelist)${opts.mitm.domains.length ? ` +${opts.mitm.domains.join(",")}` : ""}` : "")
                 + (opts.passthrough ? " — PASSTHROUGH (compression OFF)" : ""),
         );
+        {
+            const channel = dataChannel();
+            const activeSessionsDir = sessionsDir();
+            log("info", `[paths] data channel=${channel} sessions=${activeSessionsDir}`);
+            if (channel !== "main" && !sessionsDirRelocated()) {
+                const mainIndex = path.join(path.dirname(dataDir()), "billion-context", "sessions", "index.db");
+                if (fs.existsSync(mainIndex)) {
+                    log(
+                        "warn",
+                        `[paths] WARNING: this ${channel}-channel build uses ${activeSessionsDir}, but a released main-channel ` +
+                            `database exists at ${mainIndex}. If this local build replaces a released install, rebuild it with ` +
+                            "BILI_DATA_CHANNEL=main (this fork: npm run build:fork) — otherwise existing sessions/blocks stay invisible.",
+                    );
+                }
+            }
+        }
         // #4994 rung 2: the spawner's timeout adoption parses THIS child's
         // pid-tagged listen line out of the per-port log when it laddered off
         // the preferred port — but post-#2864 the muted stderr leg means the
