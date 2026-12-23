@@ -3025,31 +3025,30 @@ async function handleRequest(
             const armedForGuard = typeof session.stats.overflowArmTokens === "number" && session.stats.overflowArmTokens > 0 ? session.stats.overflowArmTokens : 0;
             const guard = sideRequestGuard(parsed, protocol, reqConfig.modelContextLimit, imageBillingFor(opts, route?.rewrittenUrl ?? upstreamOrigin), imageTokenCapFor(opts, route?.rewrittenUrl ?? upstreamOrigin), headroomCap, armedForGuard, imageReserveFor(session, protocol, parsed, opts, route?.rewrittenUrl ?? upstreamOrigin), shouldReserveOutputHeadroom(protocol, normalizeUpstreamOrigin(route?.rewrittenUrl ?? upstreamOrigin), requestModel));
             // DSH timeline-report replays the raw host snapshot even when the
-            // main conversation already has a folded kernel view. Fit only that
-            // declared leaf report, on a new request object, without touching
-            // the side lane's kernel-no-touch contract or its payload guard.
+            // main conversation already has a folded kernel view. Project every
+            // valid declared leaf report from that read-only view, on a new
+            // request object, without touching the side lane's kernel-no-touch
+            // contract. The real side guard still decides whether it fits.
             let timelineFit: ReturnType<typeof fitTimelineReport> = null;
-            if (guard.blocked && declaredPurpose === "timeline-report") {
-                timelineFit = fitTimelineReport({
-                    parsed,
-                    protocol,
-                    declaredPurpose,
-                    session,
-                    modelContextLimit: reqConfig.modelContextLimit,
-                    guardLimit: guard.limit,
-                    accepts: (candidate) => !sideRequestGuard(candidate, protocol, reqConfig.modelContextLimit, imageBillingFor(opts, route?.rewrittenUrl ?? upstreamOrigin), imageTokenCapFor(opts, route?.rewrittenUrl ?? upstreamOrigin), headroomCap, armedForGuard, imageReserveFor(session, protocol, candidate, opts, route?.rewrittenUrl ?? upstreamOrigin), shouldReserveOutputHeadroom(protocol, normalizeUpstreamOrigin(route?.rewrittenUrl ?? upstreamOrigin), requestModel)).blocked,
-                });
+            if (declaredPurpose === "timeline-report") {
+                timelineFit = fitTimelineReport({ parsed, protocol, declaredPurpose, session });
                 if (timelineFit) parsed = timelineFit.parsed;
             }
-            if (guard.blocked && !timelineFit) {
-                log("warn", `[${session.id}] side request (~${guard.estimate} tokens) ≥ effective window ${guard.limit} (model=${reqModel ?? "?"}) — NOT forwarded: guaranteed upstream 400 (side requests bypass preflight by design, #388)`);
+            const finalGuard = timelineFit
+                ? sideRequestGuard(parsed, protocol, reqConfig.modelContextLimit, imageBillingFor(opts, route?.rewrittenUrl ?? upstreamOrigin), imageTokenCapFor(opts, route?.rewrittenUrl ?? upstreamOrigin), headroomCap, armedForGuard, imageReserveFor(session, protocol, parsed, opts, route?.rewrittenUrl ?? upstreamOrigin), shouldReserveOutputHeadroom(protocol, normalizeUpstreamOrigin(route?.rewrittenUrl ?? upstreamOrigin), requestModel))
+                : guard;
+            if (declaredPurpose === "timeline-report" && !timelineFit) {
+                log("info", `[${session.id}] timeline-report view rewrite skipped (unsupported shape or empty session view) — original request keeps the side guard`);
+            }
+            if (finalGuard.blocked) {
+                log("warn", `[${session.id}] side request (~${finalGuard.estimate} tokens) ≥ effective window ${finalGuard.limit} (model=${reqModel ?? "?"}) — NOT forwarded: guaranteed upstream 400 (side requests bypass preflight by design, #388)`);
                 if (!res.headersSent && !res.writableEnded && !res.destroyed) {
                     res.writeHead(413, { "content-type": "application/json" });
                     res.end(JSON.stringify({
                         error: {
                             type: "server_error",
                             code: "side_request_payload_too_large",
-                            message: `side request payload ~${guard.estimate} tokens reaches the effective context window ${guard.limit} (model=${reqModel ?? "unknown"}); NOT forwarded — side requests bypass compression by design (#388). Shrink the conversation or raise the model's context window.`,
+                            message: `side request payload ~${finalGuard.estimate} tokens reaches the effective context window ${finalGuard.limit} (model=${reqModel ?? "unknown"}); NOT forwarded — side requests bypass compression by design (#388). Shrink the conversation or raise the model's context window.`,
                             retryable: false,
                         },
                     }));
@@ -3058,7 +3057,7 @@ async function handleRequest(
                 return;
             }
             if (timelineFit) {
-                log("info", `[${session.id}] timeline-report input fitted (stage=${timelineFit.stage}, ~${timelineFit.estimate} tokens, target≤${timelineFit.budget}; raw ~${guard.estimate} ≥ guard ${guard.limit}) — read-only pruned view, kernel state untouched`);
+                log("info", `[${session.id}] timeline-report input from pruned view (messages=${timelineFit.stats.messages}, summaries=${timelineFit.stats.summaries}, folded=${timelineFit.stats.folded}, ~${finalGuard.estimate} tokens) — read-only pruned view, kernel state untouched`);
             }
             const sideReason = sideLane.reason;
             log("info", `[${session.id}] side request (${sideReason}) → passthrough + tag strip only, kernel state untouched`);
